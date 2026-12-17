@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.seencxy/solvehub-mcp",
   "title": "SolveHub",
-  "description": "CAPTCHA and anti-bot solving for Turnstile, DataDome, Akamai, PerimeterX and Imperva.",
-  "version": "0.1.0",
+  "description": "CAPTCHA and anti-bot solving: Turnstile, DataDome, Akamai, PerimeterX, Imperva, reCAPTCHA, hCaptcha.",
+  "version": "0.2.0",
   "websiteUrl": "https://www.tiam.codes",
   "repository": {
     "url": "https://github.com/seencxy/solvehub-mcp",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/seencxy/solvehub-mcp:0.1.0",
+      "identifier": "ghcr.io/seencxy/solvehub-mcp:0.2.0",
       "transport": {
         "type": "stdio"
       },

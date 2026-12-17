@@ -1,9 +1,13 @@
-export const TASK_TYPES = ["turnstile", "interstitial", "datadome", "akamai", "perimeterx", "imperva", "aws_waf", "alibaba", "funcaptcha", "image"];
-export const PENDING_STATUSES = ["queued", "processing"];
-export const TERMINAL_STATUSES = ["done", "failed", "cancelled"];
+// Must match the keys of GET https://www.tiam.codes/v1/prices (variants such as funcaptcha:wr are chosen with task.platform).
+export const TASK_TYPES = ["turnstile", "interstitial", "datadome", "akamai", "perimeterx", "imperva", "awswaf", "aliyun", "alix5sec", "funcaptcha", "funcaptcha_classification", "hcaptcha", "recaptcha_v2", "recaptcha_v3", "recaptcha_v2_enterprise", "recaptcha_v3_enterprise", "geetest_v4", "botguard", "roblox_captcha"];
+export const PENDING_STATUSES = ["queued", "dispatching", "processing", "uncertain"];
+export const TERMINAL_STATUSES = ["completed", "failed", "cancelled"];
+// funcaptcha takes the whole proxy URL in task.proxy; these take none.
+const PROXY_AS_URL = ["funcaptcha"];
+const NO_PROXY = ["botguard", "roblox_captcha", "funcaptcha_classification"];
 export const SERVER_NAME = "solvehub-mcp";
-export const SERVER_VERSION = "0.1.0";
-export const DEFAULT_BASE_URL = "https://api.tiam.codes";
+export const SERVER_VERSION = "0.2.0";
+export const DEFAULT_BASE_URL = "https://www.tiam.codes";
 export const DEFAULT_POLL_INTERVAL_MS = 2500;
 export const MAX_POLL_INTERVAL_MS = 10000;
 export const DEFAULT_TIMEOUT_S = 120;
@@ -19,11 +23,29 @@ export class SolveHubError extends Error {
 
 export class TaskFailedError extends SolveHubError {
   constructor(task) {
-    const reason = (task && (task.error || task.status)) || "unknown";
-    super("task " + (task && task.id) + " ended as " + JSON.stringify(task && task.status) + ": " + reason);
+    const reason = (task && (task.errorCode || task.error || task.status)) || "unknown";
+    super("task " + (task && (task.taskId || task.id)) + " ended as " + JSON.stringify(task && task.status) + ": " + reason);
     this.name = "TaskFailedError";
     this.task = task || {};
   }
+}
+
+// proxyFields turns http://user:pass@host:port into the proxy quadruple the API expects inside task.
+export function proxyFields(proxy) {
+  let url;
+  try {
+    url = new URL(proxy);
+  } catch (err) {
+    throw new SolveHubError("proxy must be a URL such as http://user:pass@host:port");
+  }
+  const scheme = url.protocol.replace(/:$/, "");
+  if (!["http", "https", "socks4", "socks5"].includes(scheme) || !url.hostname || !url.port) {
+    throw new SolveHubError("proxy must be a URL such as http://user:pass@host:port (http, https, socks4 or socks5, port required)");
+  }
+  const fields = { proxyType: scheme, proxyAddress: url.hostname.replace(/^\[|\]$/g, ""), proxyPort: url.port };
+  if (url.username) fields.proxyLogin = decodeURIComponent(url.username);
+  if (url.password) fields.proxyPassword = decodeURIComponent(url.password);
+  return fields;
 }
 
 function newIdempotencyKey() {
@@ -41,13 +63,14 @@ export function createClient(options) {
   const maxRetries = opts.maxRetries === undefined ? 2 : opts.maxRetries;
 
   async function request(method, path, body, extraHeaders, attempt) {
-    if (!apiKey) throw new SolveHubError("SOLVEHUB_API_KEY is not set. Create a key in the SolveHub console (https://www.tiam.codes) and pass it in the server environment.");
+    const isPublic = method === "GET" && path === "/v1/prices";
+    if (!apiKey && !isPublic) throw new SolveHubError("SOLVEHUB_API_KEY is not set. Create a key in the SolveHub console (https://www.tiam.codes) and pass it in the server environment.");
     const tries = attempt || 0;
     const headers = {
-      Authorization: "Bearer " + apiKey,
       Accept: "application/json",
       "User-Agent": SERVER_NAME + "/" + SERVER_VERSION
     };
+    if (apiKey) headers.Authorization = "Bearer " + apiKey;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (extraHeaders) Object.assign(headers, extraHeaders);
     const controller = typeof AbortController === "function" ? new AbortController() : null;
@@ -98,8 +121,17 @@ export function createClient(options) {
     if (!task || typeof task !== "object" || Array.isArray(task)) {
       throw new SolveHubError("task must be an object of challenge fields, for example {\"websiteURL\": \"https://example.com/login\", \"websiteKey\": \"0x4AAAAAAA...\"}");
     }
-    const body = { type: type, task: task };
-    if (proxy) body.proxy = proxy;
+    const fields = Object.assign({}, task);
+    if (proxy) {
+      if (NO_PROXY.includes(type)) throw new SolveHubError(type + " does not accept a proxy");
+      if (PROXY_AS_URL.includes(type)) {
+        proxyFields(proxy);
+        fields.proxy = proxy;
+      } else {
+        Object.assign(fields, proxyFields(proxy));
+      }
+    }
+    const body = { type: type, task: fields };
     return request("POST", "/v1/tasks", body, { "Idempotency-Key": idempotencyKey || newIdempotencyKey() });
   }
 
@@ -116,7 +148,7 @@ export function createClient(options) {
     for (;;) {
       task = await getTask(id);
       const status = task.status;
-      if (status === "done") return { task: task, timedOut: false };
+      if (status === "completed") return { task: task, timedOut: false };
       if (status === "failed" || status === "cancelled") throw new TaskFailedError(task);
       const remaining = deadline - Date.now();
       if (remaining <= 0) return { task: task, timedOut: true };
@@ -137,19 +169,19 @@ export function createClient(options) {
   };
 }
 
-const TYPE_DESCRIPTION = "Challenge type. turnstile/interstitial (Cloudflare), datadome, akamai, perimeterx (HUMAN), imperva (reese84 or UT.mvc), aws_waf, alibaba (CAPTCHA 2.0), funcaptcha (Arkose), image (OCR of a base64 image).";
+const TYPE_DESCRIPTION = "Challenge type, as listed by get_prices: turnstile and interstitial (Cloudflare), datadome, akamai, perimeterx (HUMAN), imperva (reese84 or ___utmvc), awswaf, aliyun (Alibaba Cloud CAPTCHA 2.0), funcaptcha (Arkose; task.platform wr or tw for Microsoft or X), hcaptcha (task.platform steam or razer), recaptcha_v2, recaptcha_v3, recaptcha_v2_enterprise, recaptcha_v3_enterprise, geetest_v4, botguard, roblox_captcha. Check get_prices first: a type with available false returns 503 TYPE_UNAVAILABLE.";
 
 export function buildTools() {
   return [
     {
       name: "solve_captcha",
-      description: "Create a SolveHub task and wait until it finishes, then return the token, cookie or recognised text. Use this for a site you own or are authorized to test. Typical Turnstile fields: websiteURL and websiteKey; DataDome/Imperva/Akamai need a proxy.",
+      description: "Create a SolveHub task and wait until it finishes, then return the token, cookie or recognised text. Use this for a site you own or are authorized to test. Typical Turnstile fields: websiteURL and websiteKey; Most types need a proxy: pass it as the proxy argument and it is converted to the fields the API expects. Field names per type: https://www.tiam.codes/docs/api",
       inputSchema: {
         type: "object",
         properties: {
           type: { type: "string", enum: TASK_TYPES, description: TYPE_DESCRIPTION },
           task: { type: "object", description: "Challenge fields sent as POST /v1/tasks task object, for example {websiteURL, websiteKey, action?, cdata?}.", additionalProperties: true },
-          proxy: { type: "string", description: "Optional proxy URL, for example http://user:pass@host:port. Required by most cookie-based challenges (DataDome, Imperva, Akamai, PerimeterX)." },
+          proxy: { type: "string", description: "Optional proxy URL, for example http://user:pass@host:port. Required by DataDome, Akamai, PerimeterX, Interstitial, Alibaba Cloud, FunCaptcha, reCAPTCHA and GeeTest; not accepted by botguard and roblox_captcha." },
           timeout_seconds: { type: "integer", description: "How long to wait for the solution. Default 120, maximum 600." },
           idempotency_key: { type: "string", description: "Optional key so a retried create is not billed twice. A random UUID is used when omitted." }
         },
@@ -174,7 +206,7 @@ export function buildTools() {
     },
     {
       name: "get_task",
-      description: "Read one task: status (queued, processing, uncertain, done, failed, cancelled) and, once done, its solution. uncertain means the challenge could not be judged yet and can still resolve; poll again.",
+      description: "Read one task: status (queued, dispatching, processing, uncertain, completed, failed, cancelled) and, once completed, its solution. uncertain means the result or its cost is still being confirmed and can still resolve; poll the same task, never create a replacement.",
       inputSchema: {
         type: "object",
         properties: { task_id: { type: "string", description: "Task id returned by create_task or solve_captcha." } },
@@ -184,7 +216,7 @@ export function buildTools() {
     },
     {
       name: "wait_for_task",
-      description: "Poll one existing task until it is done, failed or cancelled, or until timeout_seconds pass. Returns the task in either case, with timedOut true when the budget ran out.",
+      description: "Poll one existing task until it is completed, failed or cancelled, or until timeout_seconds pass. Returns the task in either case, with timedOut true when the budget ran out.",
       inputSchema: {
         type: "object",
         properties: {
@@ -197,7 +229,7 @@ export function buildTools() {
     },
     {
       name: "cancel_task",
-      description: "Cancel a queued or running task. The reserved amount is refunded.",
+      description: "Cancel a task that is still queued; the reserved amount is refunded. Tasks already dispatched cannot be cancelled (409 TASK_NOT_CANCELLABLE).",
       inputSchema: {
         type: "object",
         properties: { task_id: { type: "string", description: "Task id to cancel." } },
@@ -241,7 +273,7 @@ export function createServer(options) {
   const handlers = {
     solve_captcha: async (args) => {
       const created = await client.createTask(args.type, args.task, args.proxy, args.idempotency_key);
-      const id = created && created.id;
+      const id = created && (created.taskId || created.id);
       if (!id) throw new SolveHubError("the API did not return a task id; response: " + JSON.stringify(created).slice(0, 300));
       const outcome = await client.wait(id, clampTimeout(args.timeout_seconds));
       if (outcome.timedOut) {
@@ -251,7 +283,7 @@ export function createServer(options) {
     },
     create_task: async (args) => {
       const created = await client.createTask(args.type, args.task, args.proxy, args.idempotency_key);
-      return { taskId: created.id, status: created.status, price: created.price, task: created };
+      return { taskId: created.taskId || created.id, status: created.status, priceMicros: created.priceMicros, task: created };
     },
     get_task: async (args) => client.getTask(args.task_id),
     wait_for_task: async (args) => {
@@ -283,7 +315,7 @@ export function createServer(options) {
         protocolVersion: params.protocolVersion || "2025-06-18",
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
-        instructions: "SolveHub CAPTCHA API. Call solve_captcha with a challenge type and its fields to get a token, cookie or OCR text. Only use it on sites you own or are authorized to test."
+        instructions: "SolveHub CAPTCHA API. Call solve_captcha with a challenge type and its fields to get a token or cookies. Call get_prices first to see which types are available and what they cost. Only use it on sites you own or are authorized to test."
       });
     }
     if (message.method === "ping") return envelope(message.id, {});

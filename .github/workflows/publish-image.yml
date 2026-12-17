@@ -7,6 +7,7 @@ on:
     paths:
       - Dockerfile
       - index.mjs
+      - src/**
       - package.json
       - .github/workflows/publish-image.yml
   workflow_dispatch:
@@ -38,4 +39,4 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ github.sha }}
-            ghcr.io/${{ github.repository }}:0.1.0
+            ghcr.io/${{ github.repository }}:0.2.0

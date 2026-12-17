@@ -64,17 +64,17 @@ test("get_balance authenticates with a bearer token and returns the payload", as
   assert.match(fetchImpl.calls[0].headers["User-Agent"], /^solvehub-mcp\//);
 });
 
-test("solve_captcha posts type and task, then polls until done", async () => {
+test("solve_captcha posts type and task, then polls until completed", async () => {
   const realNow = Date.now;
   let clock = 1700000000000;
   Date.now = () => clock;
   try {
     const delays = [];
     const fetchImpl = mockFetch([
-      { status: 202, body: { id: "task_1", status: "queued", price: 0.0007 } },
-      { status: 200, body: { id: "task_1", status: "processing" } },
-      { status: 200, body: { id: "task_1", status: "processing" } },
-      { status: 200, body: { id: "task_1", status: "done", solution: { value: "0.abc-token" } } }
+      { status: 202, body: { taskId: "task_1", status: "queued", priceMicros: 300 } },
+      { status: 200, body: { taskId: "task_1", status: "dispatching" } },
+      { status: 200, body: { taskId: "task_1", status: "processing" } },
+      { status: 200, body: { taskId: "task_1", status: "completed", solution: { value: "0.abc-token" } } }
     ]);
     const instance = createServer({
       apiKey: "sh_live_test",
@@ -99,13 +99,15 @@ test("solve_captcha posts type and task, then polls until done", async () => {
 
 test("a failed task is reported as a tool error with the API reason", async () => {
   const { instance, fetchImpl } = server([
-    { status: 202, body: { id: "task_2", status: "queued" } },
-    { status: 200, body: { id: "task_2", status: "failed", error: "proxy unreachable" } }
+    { status: 202, body: { taskId: "task_2", status: "queued" } },
+    { status: 200, body: { taskId: "task_2", status: "failed", errorCode: "TASK_FAILED" } }
   ]);
-  const reply = await call(instance, "solve_captcha", { type: "datadome", task: { websiteURL: "https://example.com" }, proxy: "http://u:p@127.0.0.1:8080" });
+  const reply = await call(instance, "solve_captcha", { type: "datadome", task: { websiteURL: "https://example.com", captchaUrl: "https://geo.captcha-delivery.com/captcha/" }, proxy: "http://u:p%40x@127.0.0.1:8080" });
   assert.equal(reply.result.isError, true);
-  assert.match(reply.result.content[0].text, /proxy unreachable/);
-  assert.equal(JSON.parse(fetchImpl.calls[0].body).proxy, "http://u:p@127.0.0.1:8080");
+  assert.match(reply.result.content[0].text, /TASK_FAILED/);
+  const sent = JSON.parse(fetchImpl.calls[0].body);
+  assert.equal(sent.proxy, undefined);
+  assert.deepEqual(sent.task, { websiteURL: "https://example.com", captchaUrl: "https://geo.captcha-delivery.com/captcha/", proxyType: "http", proxyAddress: "127.0.0.1", proxyPort: "8080", proxyLogin: "u", proxyPassword: "p@x" });
 });
 
 test("an API error keeps its status code and is not retried", async () => {
@@ -146,8 +148,8 @@ test("a task that never settles returns timedOut with its id instead of throwing
   let clock = 1700000000000;
   Date.now = () => clock;
   try {
-    const plan = [{ status: 202, body: { id: "task_3", status: "queued" } }];
-    for (let i = 0; i < 5; i++) plan.push({ status: 200, body: { id: "task_3", status: "uncertain" } });
+    const plan = [{ status: 202, body: { taskId: "task_3", status: "queued" } }];
+    for (let i = 0; i < 5; i++) plan.push({ status: 200, body: { taskId: "task_3", status: "uncertain" } });
     const instance = createServer({
       apiKey: "sh_live_test",
       fetchImpl: mockFetch(plan),
@@ -155,7 +157,7 @@ test("a task that never settles returns timedOut with its id instead of throwing
         clock += ms;
       }
     });
-    const reply = await call(instance, "solve_captcha", { type: "image", task: { body: "QkFTRTY0" }, timeout_seconds: 5 });
+    const reply = await call(instance, "solve_captcha", { type: "botguard", task: { email: "qa@example.com" }, timeout_seconds: 5 });
     const data = JSON.parse(reply.result.content[0].text);
     assert.equal(data.timedOut, true);
     assert.equal(data.taskId, "task_3");
@@ -173,4 +175,27 @@ test("unknown methods and tools do not crash the server", async () => {
   assert.equal(tool.result.isError, true);
   const ping = await instance.handle({ jsonrpc: "2.0", id: 3, method: "ping" });
   assert.deepEqual(ping.result, {});
+});
+
+test("funcaptcha keeps the proxy URL in task.proxy and botguard refuses a proxy", async () => {
+  const { instance, fetchImpl } = server([{ status: 202, body: { taskId: "task_4", status: "queued", priceMicros: 2000 } }]);
+  const reply = await call(instance, "create_task", { type: "funcaptcha", task: { challengeInfo: { publicKey: "PK", site: "https://example.com" } }, proxy: "socks5://u:p@10.0.0.1:1080" });
+  assert.equal(JSON.parse(reply.result.content[0].text).taskId, "task_4");
+  assert.equal(JSON.parse(fetchImpl.calls[0].body).task.proxy, "socks5://u:p@10.0.0.1:1080");
+  const refused = await call(instance, "create_task", { type: "botguard", task: { email: "qa@example.com" }, proxy: "http://h:1" });
+  assert.equal(refused.result.isError, true);
+  assert.equal(fetchImpl.calls.length, 1);
+});
+
+test("the default endpoint is the public API host", async () => {
+  const { instance, fetchImpl } = server([{ status: 200, body: { available: 1 } }]);
+  await call(instance, "get_balance");
+  assert.equal(fetchImpl.calls[0].url, "https://www.tiam.codes/v1/balance");
+});
+
+test("get_prices works without an API key", async () => {
+  const { instance, fetchImpl } = server([{ status: 200, body: { turnstile: { priceMicros: 300, currency: "USD", available: true } } }], "");
+  const reply = await call(instance, "get_prices");
+  assert.equal(reply.result.isError, undefined);
+  assert.equal(fetchImpl.calls[0].headers.Authorization, undefined);
 });
