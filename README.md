@@ -1,5 +1,7 @@
 # solvehub-mcp
 
+[![seencxy/solvehub-mcp MCP server](https://glama.ai/mcp/servers/seencxy/solvehub-mcp/badges/score.svg)](https://glama.ai/mcp/servers/seencxy/solvehub-mcp)
+
 MCP server for the [SolveHub](https://www.tiam.codes) CAPTCHA and anti-bot solver API.
 Gives Claude, Cursor, VS Code and any other MCP client eight tools to solve a challenge and
 get the token or cookies back - Cloudflare Turnstile and challenge page, DataDome, Akamai,
