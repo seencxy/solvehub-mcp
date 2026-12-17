@@ -44,6 +44,7 @@ async function handleLine(line) {
   }
 }
 
+const inFlight = new Set();
 let buffer = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk) => {
@@ -54,11 +55,22 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(index + 1);
     // Not awaited on purpose: a solve_captcha call polls for up to minutes and
     // must not delay a ping or tools/list that arrives in the meantime.
-    void handleLine(line);
+    const job = handleLine(line);
+    inFlight.add(job);
+    job.finally(() => inFlight.delete(job));
     index = buffer.indexOf("\n");
   }
 });
 
-process.stdin.on("end", () => process.exit(0));
+// When the client closes stdin, finish the requests already received (a
+// created task must still report its taskId) before exiting.
+process.stdin.on("end", () => {
+  if (buffer.trim()) {
+    const job = handleLine(buffer);
+    buffer = "";
+    inFlight.add(job);
+  }
+  Promise.allSettled([...inFlight]).then(() => process.exit(0));
+});
 process.on("SIGTERM", () => process.exit(0));
 process.on("SIGINT", () => process.exit(0));
